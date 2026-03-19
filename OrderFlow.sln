@@ -1,0 +1,144 @@
+using OrderFlow.Console.Data;
+using OrderFlow.Console.Models;
+using OrderFlow.Console.Services;
+
+Console.WriteLine("=== ORDER FLOW SYSTEM ===\n");
+
+#region Zadanie 2 - Walidacja Zamówień
+Console.WriteLine("--- ZADANIE 2: WALIDACJA ---");
+var validator = new OrderValidator();
+
+var validOrder = SampleData.Orders[0]; // Poprawne zamówienie VIP
+var invalidOrder = SampleData.Orders[5]; // Przekracza limit
+var emptyFutureOrder = SampleData.Orders[4]; // Przyszłość
+
+void PrintValidation(Order order)
+{
+    var errors = validator.ValidateAll(order);
+    Console.WriteLine($"Walidacja zamówienia ID: {order.Id} (Klient: {order.Customer.Name}):");
+    if (errors.Count == 0)
+        Console.ForegroundColor = ConsoleColor.Green;
+        Console.WriteLine("  -> Zamówienie poprawne.");
+        Console.ResetColor();
+    else
+    {
+        Console.ForegroundColor = ConsoleColor.Red;
+        errors.ForEach(e => Console.WriteLine($"  -> BŁĄD: {e}"));
+        Console.ResetColor();
+    }
+}
+
+PrintValidation(validOrder);
+PrintValidation(invalidOrder); // Złamany limit
+PrintValidation(emptyFutureOrder); // Data z przyszłości
+#endregion
+
+#region Zadanie 3 - Action, Func, Predicate
+Console.WriteLine("\n--- ZADANIE 3: DELEGATY W PRAKTYCE ---");
+var processor = new OrderProcessor(SampleData.Orders);
+
+// 3.1 Predicate (min. 3 lambdy)
+Predicate<Order> isCompleted = o => o.Status == OrderStatus.Completed;
+Predicate<Order> isHighValue = o => o.TotalAmount > 1000m;
+Predicate<Order> isWarsawCustomer = o => o.Customer.City == "Warszawa";
+
+// 3.2 Action (min. 2 zastosowania)
+Action<Order> printAction = o => Console.WriteLine($"[Action] Zamówienie {o.Id}: {o.TotalAmount:C}");
+Action<Order> markAsProcessing = o => { if (o.Status == OrderStatus.New) o.Status = OrderStatus.Processing; };
+
+// 3.3 Func (projekcja na typ anonimowy)
+var projected = processor.ProjectOrders(o => new { o.Id, CustomerName = o.Customer.Name, o.TotalAmount });
+Console.WriteLine("Projekcja zamówień (Top 2):");
+foreach (var p in projected.Take(2)) Console.WriteLine($"  -> {p}");
+
+// 3.4 Agregacje
+decimal totalRevenue = processor.AggregateOrders(orders => orders.Sum(o => o.TotalAmount));
+decimal avgOrder = processor.AggregateOrders(orders => orders.Average(o => o.TotalAmount));
+decimal maxOrder = processor.AggregateOrders(orders => orders.Max(o => o.TotalAmount));
+
+Console.WriteLine($"Agregacje -> Suma: {totalRevenue:C}, Średnia: {avgOrder:C}, Max: {maxOrder:C}");
+
+// 3.5 ŁAŃCUCH: filtruj -> sortuj -> weź top N -> wypisz
+Console.WriteLine("\nŁańcuch przetwarzania (Wysoka wartość -> Sortowanie malejąco -> Top 2 -> Wypisz):");
+var filteredOrders = processor.FilterOrders(isHighValue)
+                              .OrderByDescending(o => o.TotalAmount)
+                              .Take(2);
+processor.ExecuteOnOrders(filteredOrders, printAction);
+#endregion
+
+#region Zadanie 4 - LINQ
+Console.WriteLine("\n--- ZADANIE 4: LINQ (Method & Query Syntax) ---");
+var orders = SampleData.Orders;
+var customers = SampleData.Customers;
+
+// 1. Join zamówień z klientami (Query Syntax) - Grupowanie po mieście
+// Dlaczego Query? Składnia zapytania jest tu bardzo czytelna jak w SQL przy łączeniu (join) i grupowaniu (group by).
+var ordersByCityQuery = 
+    from o in orders
+    join c in customers on o.Customer.Id equals c.Id
+    group o by c.City into cityGroup
+    select new { City = cityGroup.Key, OrdersCount = cityGroup.Count() };
+
+Console.WriteLine("1. Ilość zamówień w miastach:");
+foreach (var item in ordersByCityQuery) Console.WriteLine($"  {item.City}: {item.OrdersCount}");
+
+// 2. Spłaszczenie z SelectMany (Method Syntax) - Wszystkie sprzedane produkty
+// Dlaczego Method? SelectMany jest naturalnym rozwiązaniem metodycznym, krótszym w zapisie niż podwójne 'from' w query syntax.
+var allSoldProducts = orders
+    .SelectMany(o => o.Items)
+    .Select(i => i.Product.Name)
+    .Distinct();
+
+Console.WriteLine("2. Unikalne sprzedane produkty:");
+Console.WriteLine($"  {string.Join(", ", allSoldProducts)}");
+
+// 3. GroupBy z agregacją (Method Syntax) - Średnia wartość per kategoria
+// Dlaczego Method? Łańcuchowanie (SelectMany -> GroupBy -> Select z typem anonimowym) jest tu bardzo zwarte i płynne.
+var avgByCategory = orders
+    .SelectMany(o => o.Items)
+    .GroupBy(i => i.Product.Category)
+    .Select(g => new { Category = g.Key, AvgValue = g.Average(i => i.TotalPrice) });
+
+Console.WriteLine("3. Średnia wartość sprzedanych pozycji per kategoria:");
+foreach (var item in avgByCategory) Console.WriteLine($"  {item.Category}: {item.AvgValue:C}");
+
+// 4. GroupJoin - left join (Query Syntax) - Klienci i ich zamówienia (nawet jeśli brak zamówień)
+// Dlaczego Query? Konstrukcja 'join ... into ...' jest jedynym sposobem na czytelny Left Join w LINQ C#.
+var customerOrdersGroupJoin = 
+    from c in customers
+    join o in orders on c.Id equals o.Customer.Id into customerOrders
+    select new { c.Name, OrderCount = customerOrders.Count() };
+
+Console.WriteLine("4. Klienci i ilość ich zamówień (GroupJoin/Left Join):");
+foreach (var item in customerOrdersGroupJoin) Console.WriteLine($"  {item.Name}: {item.OrderCount}");
+
+// 5. Mixed Syntax - Ulubiona kategoria per klient
+// Dlaczego Mixed? Query syntax ułatwia wstępne łączenia (let/from), ale na końcu wywołujemy metodyczne FirstOrDefault/OrderBy.
+var favoriteCategoryPerCustomer = 
+    (from o in orders
+     from i in o.Items
+     group i by new { o.Customer.Name, i.Product.Category } into g
+     select new { 
+         CustomerName = g.Key.Name, 
+         Category = g.Key.Category, 
+         Count = g.Sum(x => x.Quantity) 
+     })
+    .GroupBy(x => x.CustomerName)
+    .Select(g => new { 
+        CustomerName = g.Key, 
+        TopCategory = g.OrderByDescending(x => x.Count).First().Category 
+    });
+
+Console.WriteLine("5. Ulubiona kategoria sprzętu klienta:");
+foreach (var item in favoriteCategoryPerCustomer) Console.WriteLine($"  {item.CustomerName}: {item.TopCategory}");
+
+// 6. Top Klienci wg kwoty (Method Syntax)
+// Dlaczego Method? Agregacje w GroupBy wraz z szybkim OrderByDescending są najczystsze w Method Syntax.
+var topCustomers = orders
+    .GroupBy(o => o.Customer.Name)
+    .Select(g => new { Name = g.Key, TotalSpent = g.Sum(o => o.TotalAmount) })
+    .OrderByDescending(x => x.TotalSpent);
+
+Console.WriteLine("6. Klienci uszeregowani po wydatkach:");
+foreach (var item in topCustomers) Console.WriteLine($"  {item.Name}: {item.TotalSpent:C}");
+#endregion
