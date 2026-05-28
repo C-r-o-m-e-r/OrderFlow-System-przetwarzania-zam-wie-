@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using System.Net.Http;
 using OrderFlow.Console.Models;
 using OrderFlow.Console.Persistence;
+using OrderFlow.Console.Services;
 
 System.Console.WriteLine("=== orderflow lab 4 (ef core) ===\n");
 
@@ -125,5 +127,25 @@ p.Stock = 0;
 await db.SaveChangesAsync();
 await ProcessOrderAsync(db, newOrder.Id); // to zrzuci wyjatek
 #endregion
+
+System.Console.WriteLine("\n--- konwersja sum PLN do USD i EUR ---");
+
+using var httpClient = new HttpClient();
+var currencyService = new CurrencyService(httpClient);
+var currencyConverter = new OrderCurrencyConverter(currencyService);
+
+var ordersForTotals = await db.Orders
+    .Include(o => o.Customer)
+    .Include(o => o.Items)
+    .ThenInclude(i => i.Product)
+    .ToListAsync();
+
+foreach (var order in ordersForTotals)
+{
+    var totalUsd = await currencyConverter.ConvertOrderTotalAsync(order, "USD");
+    var totalEur = await currencyConverter.ConvertOrderTotalAsync(order, "EUR");
+    System.Console.WriteLine(
+        $"Zamowienie #{order.Id}: PLN={order.TotalAmount}, USD={totalUsd}, EUR={totalEur}");
+}
 
 System.Console.WriteLine("\nkoniec dema lab 4.");
